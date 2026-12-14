@@ -29,6 +29,23 @@ global Palette  {
     out property <string> font-family: "Atkinson Hyperlegible Mono";
 }
 
+export struct PointerProbe {
+    // Which widget produced it, so the two footer buttons are not confusable.
+    name: string,
+    // Pointer within the widget. TouchArea reports these itself, so they are what Slint saw,
+    // not what the page thinks it clicked.
+    mx: float,
+    my: float,
+    // Widget origin in window coordinates, and its size. Together with mx/my these let a
+    // computed CSS click position be checked against the widget that actually received it.
+    bx: float,
+    by: float,
+    bw: float,
+    bh: float,
+    // True when the widget considered itself hovered at that moment.
+    hover: bool,
+}
+
 export global DmaGlobals  {
     in-out property<bool> blinking_toggled: false;
     in-out property<bool> fullscreen_toggled: false;
@@ -51,6 +68,48 @@ component Label inherits Text {
 
 component Button inherits TouchArea {
     in property text <=> t.text;
+
+    // TEMPORARY DIAGNOSTIC - remove once the wasm blink is confirmed.
+    // Press and release state, reported out to Rust. A `clicked` handler alone cannot distinguish
+    // "the click landed elsewhere" from "the log line never reached the console", which is exactly
+    // the ambiguity that made earlier runs unreadable. These fire on the edge of `pressed`, so a
+    // press that never becomes a click is still visible.
+    callback pressed-probe(PointerProbe);
+    callback released-probe(PointerProbe);
+
+    // Names this button in the pointer probes below.
+    in property <string> probe-name: "button";
+
+    // Snapshot the pointer whenever the pressed state flips. On the rising edge `mouse-x`/`mouse-y`
+    // are the press position; on the falling edge they are where the pointer was when it released,
+    // which is what decides whether `clicked` fires at all. The value is an anonymous struct, which
+    // is what Slint's own widgets pass at callback sites; a name-prefixed literal does not parse
+    // here and a `let` bound to `{...}` reads as a block.
+    changed pressed => {
+        if (self.pressed) {
+            pressed-probe({
+                name: probe-name,
+                mx: root.mouse-x / 1px,
+                my: root.mouse-y / 1px,
+                bx: root.absolute-position.x / 1px,
+                by: root.absolute-position.y / 1px,
+                bw: root.width / 1px,
+                bh: root.height / 1px,
+                hover: root.has-hover,
+            });
+        } else {
+            released-probe({
+                name: probe-name,
+                mx: root.mouse-x / 1px,
+                my: root.mouse-y / 1px,
+                bx: root.absolute-position.x / 1px,
+                by: root.absolute-position.y / 1px,
+                bw: root.width / 1px,
+                bh: root.height / 1px,
+                hover: root.has-hover,
+            });
+        }
+    }
 
     min-height: t.min-height;
     min-width: t.min-width + 10px;
@@ -138,6 +197,10 @@ export component ClientIMMainWindow inherits Window {
     callback rs_blinkingbutton_clicked(); //external function
     callback rs_request_fullscreen_toggle(); //external function
     callback rs_fullscreenbutton_clicked(); //external function
+
+    // TEMPORARY DIAGNOSTIC - remove once the wasm blink is confirmed.
+    callback rs_pointer_press(PointerProbe);
+    callback rs_pointer_release(PointerProbe);
 
     title: "ClientIMMainWindow";
     default-font-family: Palette.font-family;
@@ -232,6 +295,10 @@ export component ClientIMMainWindow inherits Window {
         Button {
             col: narrow ? 0 : 0; row: narrow ? 1 : 0; horizontal-stretch: 1;
             text: "Toggle Blinking";
+            // TEMPORARY DIAGNOSTIC - remove once the wasm blink is confirmed.
+            probe-name: "blink";
+            pressed-probe(p) => { root.rs_pointer_press(p); }
+            released-probe(p) => { root.rs_pointer_release(p); }
             clicked => { root.rs_request_blink_toggle(); }
         } //end Button
         Button {
@@ -240,6 +307,10 @@ export component ClientIMMainWindow inherits Window {
             // `full-screen` in step with the platform, so leaving fullscreen with Esc or a
             // window-manager gesture updates the label without extra signalling.
             text: root.full-screen ? "exit fullscreen" : "fullscreen toggle";
+            // TEMPORARY DIAGNOSTIC - remove once the wasm blink is confirmed.
+            probe-name: "fullscreen";
+            pressed-probe(p) => { root.rs_pointer_press(p); }
+            released-probe(p) => { root.rs_pointer_release(p); }
             clicked => {
                 root.rs_fullscreenbutton_clicked(); //call external function
                 root.rs_request_fullscreen_toggle(); //call external function

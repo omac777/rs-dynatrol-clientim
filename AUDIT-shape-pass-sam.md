@@ -1,42 +1,85 @@
-# Web build: shape/path pass disappears (audit notes)
+# Web build: shape/pass rendering audit (superseded conclusion)
+
+## HEADLINE: the shape-pass failure was self-inflicted, and the app is fine
+
+A clean 2x2 on identical inputs (same `.slint` md5 `f9a9664a`, same `Cargo.lock`
+`3c78b195`, Slint 1.19.1, same Falkon, CDP screenshots only, no `readPixels`) shows the
+missing-shapes state was produced by **my own diagnostic code**, not by the app:
+
+| variant | notifier | 8ms DIAG timer | footer green | footer #ddd | verdict |
+|---|---|---|---|---|---|
+| A (`6c402fec`) | yes | yes | **0** | **0** | BAD, deterministic |
+| A1 (`78c4c1a4`) | yes | no | 5526 | 32104 | GOOD |
+| A2 (`38e4051a`) | no | yes | 5526 | 32104 | GOOD |
+| B (`4967d004`) | no | no | 5526 | 32104 | GOOD |
+
+Every number reproduced exactly on a second run. So the whole "femtovg stops submitting
+the shape pass" theory, and the earlier good/bad flakiness, were measuring my probe. The
+interaction that makes notifier+timer together fatal is unexplained and is not the user's
+bug, so it is not worth chasing further.
+
+## The user's reported defect does not reproduce on the pristine build
+
+`fsbug-sam.py` / `narrow-sam.py`, clicking the real pill via `Input.dispatchMouseEvent`
+at coordinates located from the screenshot (so a missed click is impossible):
+
+| state | normal | fullscreen | after exit |
+|---|---|---|---|
+| 1368x604 | green 5526 / ddd 32119 | green 7292 / ddd 43615, canvas 1368x768, `fullscreenElement=true` | green 24510 / ddd 32108, `fullscreenElement=false` |
+
+Pills keep their green border and `#ddd` fill through enter and exit. Verified at four
+viewports with the backing buffer asserted to follow the request (`buf=[500,900]`,
+`[640,900]`, `[1368,604]`, `[900,500]`); the two-row layout appears at 900x500 as designed
+(`rows=2`). No pill loss anywhere.
+
+## What IS still broken: the blink animation does not self-sustain
+
+`anim3-sam.py` tracks four fixed door-button fill pixels (located by BFS connected
+components, not a contaminated region mean) for 12 s after clicking Toggle Blinking. The
+binding is `red.mix(green, 0.5 + 0.5*sin(animation-tick()/3s))`, so red must sweep 34..255
+with a 3 s period. Observed instead:
+
+```
+blinking OFF control: 74 74 74 74 74 58 58 58 58 58          (1 change / 9)
+blinking ON  12s    : 127 127 130 x12  97 x14  93 x11        (3 changes / 39)
+autocorr(lag10 ~ 3.0s)/var = 0.168   => no 3 s oscillation
+```
+
+Flat plateaus of ~4 s, then a jump: the colour advances only when something else forces a
+compositor frame, which is the freeze the diagnostic code was written to chase. The app's
+own DIAG log (visible in `shot-pinned8143-sam.png`) states it directly:
+
+```
+RUST DIAG tick=250  blink=false anims=false renders=3 sf=1.000 px=1368x604
+RUST DIAG tick=1000 blink=false anims=false renders=3 sf=1.000 px=1368x604
+```
+
+3 render passes in 8.6 s, and `has_active_animations() == false`. That matches the
+`WinitWindowAdapter::request_redraw` latch noted in the source comments
+(`if !self.pending_redraw.replace(true)`, cleared only in `draw()`): once the latch is
+stuck high, every further request is a silent no-op, and because the animation flag is
+only refreshed during a paint, the loop never restarts itself.
+
+## Measurement hazards found (these caused most earlier confusion)
+
+1. `build.rs` documents that a reload in QtWebEngine returns the *same live module*, so a
+   post-reload log can describe a binary no longer on disk.
+2. A rebuild mid-session yields `304` for the glue JS and `200` for the wasm; the mismatched
+   pair throws at init and the page sits on "Loading Dynatrol ClientIM..." with `gl=none`.
+   That was briefly mistaken for a render bug. Always cache-bust.
+3. A dead HTTP server plus a CDP screenshot is indistinguishable from a rendering failure
+   unless the harness asserts the canvas exists. Added `assert_loaded()` to all harnesses.
+4. `readPixels` without `preserveDrawingBuffer` returns a cleared buffer; the PNG path via
+   PIL is the reliable one, and the earlier hand-rolled PNG writer produced unreadable files.
+5. `index.html:254-256` binds the `n` key to a 2px canvas shrink, which is where the
+   `1366x602` viewport in the per-draw dump came from. Not a bug.
+6. Falkon implements no `Browser` domain (`Browser.getWindowForTarget` -> `-32601`), so
+   viewport changes need `Emulation.setDeviceMetricsOverride` plus a buffer assertion.
+7. A concurrent process owns `rust/` and restarts Falkon on 9333; measurements now use a
+   dedicated copy on 8143 and CDP 9334.
 
 Scratch harnesses live in `~/.jcode/scratch/*-sam.py`. Nothing here is a claim about
 the native build.
-
-## Status of the tree while this was written
-
-A second process owns `rust/dynatrol-clientim-lib.rs` and `rust/build.rs` and is
-editing/rebuilding them concurrently. During one minute the artifact identity was
-three different binaries:
-
-| location | md5 |
-|---|---|
-| `~/.jcode/scratch/ab-sam/A-deployed/dynatrol_clientim_lib_bg.wasm` | `0afceb34c74b14c88d6e01b2443a9cc0` |
-| `rust/pkg/dynatrol_clientim_lib_bg.wasm` (after I restored A) | `01d444608264b7c52f8b3399a17b5318` |
-| `http://127.0.0.1:8142/dynatrol_clientim_lib_bg.wasm` | `32c4d6c9c4b197c21d7c676b45635ef8` |
-
-I restored `pkg/` to A and left their source untouched. No conclusion below survives
-unless the served hash is pinned at measurement time.
-
-## The A/B results so far are not interpretable
-
-`rust/build.rs` (added by the other process) states the reason in its own comment:
-
-> A page reload in Falkon's QtWebEngine hands back the same live module instance
-> rather than a new one, so a log captured after a "reload" can describe a binary
-> that is no longer on disk.
-
-That matches everything confusing in the log:
-
-- variant B "fixed" rendering once, then failed three controlled runs in a row;
-- variant A was good for ~20 s of time-series sampling, then a single-shot probe of
-  the *same file* reported `green=0`;
-- `Page.reload(ignoreCache=true)` did not change good/bad state.
-
-So "same artifact, different outcome" was partly an artifact-identity illusion. The
-`DIAG_STAMP` mechanism in `build.rs` is the right instrument; any future run must
-compare the stamp in the page log against the stamp of the build it just made and
-discard the run on mismatch.
 
 ## What is solidly established
 

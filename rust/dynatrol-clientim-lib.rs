@@ -114,6 +114,8 @@ impl BlinkDriver {
             self.timer.stop();
             self.last_ms.set(None);
             self.acc_ms.set(0.0);
+            // TEMPORARY DIAGNOSTIC
+            note!("DRIVER stop ticks={}", self.ticks.get());
             return;
         }
 
@@ -125,6 +127,8 @@ impl BlinkDriver {
             BLINK_STEP,
             move || driver.on_tick(),
         );
+        // TEMPORARY DIAGNOSTIC
+        note!("DRIVER start from ticks={}", self.ticks.get());
     }
 
     fn on_tick(&self) {
@@ -142,6 +146,15 @@ impl BlinkDriver {
             return;
         }
 
+        let now = now_ms();
+        // Raw spacing between ticks, before the clamp used for the phase. This is the number that
+        // matters for the freeze: a large gap means the event loop stopped coming back to the
+        // timer, which is a different failure from the timer running and the paint not following.
+        let gap = match (now, self.last_ms.get()) {
+            (Some(t), Some(prev)) => t - prev,
+            _ => 0.0,
+        };
+
         let phase = self.advance_phase();
         // The original waveform: 0.5 + 0.5 * sin(phase * 1turn).
         let progress = 0.5 + 0.5 * (phase * std::f64::consts::TAU).sin();
@@ -153,6 +166,13 @@ impl BlinkDriver {
         // TEMPORARY DIAGNOSTIC - remove once the wasm freeze is closed.
         let n = self.ticks.get() + 1;
         self.ticks.set(n);
+        let renders_before = self.renders.get();
+        if gap > 250.0 {
+            note!(
+                "GAP n={n} since_last={gap:.0}ms renders={renders_before} anims={}",
+                ui.window().has_active_animations()
+            );
+        }
         if n % 60 == 1 {
             note!(
                 "BLINK n={n} progress={progress:.4} renders={} anims={}",
@@ -224,6 +244,24 @@ pub fn main() -> Result<(), slint::PlatformError> {
     app.on_rs_fullscreenbutton_clicked(move || {
         note!("app.on_rs_fullscreenbutton_clicked...");
     }); // end on_rs_fullscreenbutton_clicked
+
+    // TEMPORARY DIAGNOSTIC - remove once the wasm blink is confirmed.
+    //
+    // The press and release positions, printed by Rust rather than by the page. `mouse-x`/`mouse-y`
+    // are local to the widget and `absolute-position` is the widget's window-space origin, so one
+    // line carries enough to tell a click that missed its button from a log line the browser dropped.
+    app.on_rs_pointer_press(move |p| {
+        note!(
+            "PRESS {} local=({:.1},{:.1}) box=({:.1},{:.1} {:.1}x{:.1}) hover={}",
+            p.name, p.mx, p.my, p.bx, p.by, p.bw, p.bh, p.hover
+        );
+    });
+    app.on_rs_pointer_release(move |p| {
+        note!(
+            "RELEASE {} local=({:.1},{:.1}) box=({:.1},{:.1} {:.1}x{:.1}) hover={}",
+            p.name, p.mx, p.my, p.bx, p.by, p.bw, p.bh, p.hover
+        );
+    });
 
     // The fullscreen state is read back from the window rather than tracked locally, so
     // leaving fullscreen with the platform gesture (Esc on web, for example) does not
