@@ -1,0 +1,75 @@
+# Wasm blink: result
+
+Status: **resolved and measured** on Falkon / QtWebEngine 6.11.2 (riscv64), 2026-12-14.
+Build under test: commit `792847b`, module `aa65a37f`, 7208318 B. Served from
+`http://127.0.0.1:8142/index.html`.
+
+## The fix
+
+The blink no longer uses `animation-tick()`. Rust owns the phase in `BlinkDriver`
+(`rust/dynatrol-clientim-lib.rs`): a repeated 16 ms `slint::Timer` advances a cycle position, writes
+`DmaGlobals.blink-progress`, and calls `ui.window().request_redraw()` directly. The binding in
+`ui/dynatrol-clientim.slint` is a plain function of a stored value:
+
+```slint
+background: DmaGlobals.blinking_toggled
+    ? red.mix(green, DmaGlobals.blink-progress)
+    : blue;
+```
+
+Why this works where the old form did not: the previous version handed repainting to Slint's
+animation subsystem, and on the web backend winit only keeps requesting redraws while
+`has_active_animations()` holds, a flag refreshed from the animation cache during a paint. The new
+form needs no animation to be registered. The measurement below confirms the separation: every
+`BLINK` line reports `anims=false` while draws keep climbing, so redraws are now driven by explicit
+requests rather than by the animation subsystem.
+
+## Measurement
+
+`~/.jcode/scratch/final-sam.py`, browser launched with
+`QTWEBENGINE_CHROMIUM_FLAGS="--remote-debugging-port=9333"`.
+
+| Phase | Observation |
+| --- | --- |
+| Toggle on | `PRESS blink local=(149.2,22.0) box=(232.5,550.0 440.0x44.0) hover=true`, then `DRIVER start from ticks=0`, `app.on_rs_request_blink_toggle: blinking:<<true>>`, `RELEASE blink` at the same local point |
+| 12 s, no input | draws 3613 → 27474, increasing every second, longest stall 0 s |
+| Phase sampling | 11 distinct `progress` values across a cycle, so the sine advances rather than latching |
+| Toggle off | `DRIVER stop ticks=466`, `blinking:<<false>>` |
+| 6 s idle | draws frozen at 28931, 5 consecutive seconds with no repaint |
+| Gaps | 0 `GAP` lines, so no tick interval exceeded 250 ms |
+
+The idle result matters as much as the animated one: the driver stops rather than spinning in the
+background, and the page returns to Slint's normal quiet-redraw behaviour.
+
+## Testing method notes
+
+Three things invalidated earlier runs, recorded so they are not repeated.
+
+* `--remote-debugging-port` on Falkon's own command line is ignored. It is a Chromium flag and has
+  to reach QtWebEngine through `QTWEBENGINE_CHROMIUM_FLAGS`, which is also what enables
+  `--remote-allow-origins`.
+* Console forwarding over CDP is lossy here. The page's own ring buffer held every Rust line while
+  the CDP stream delivered only some. Read the panel for discrete events; treat CDP as secondary.
+* `pkill -f falkon` matches the harness's own command line and kills the run. Use `pkill -x`.
+
+## Diagnostics to remove once the browser check passes
+
+All marked `TEMPORARY DIAGNOSTIC` in source.
+
+* `ui/dynatrol-clientim.slint`: `PointerProbe` struct, `probe-name`, `pressed-probe` /
+  `released-probe` callbacks and the `changed pressed` block, the two footer wirings, and
+  `rs_pointer_press` / `rs_pointer_release`.
+* `rust/dynatrol-clientim-lib.rs`: `PRESS`, `RELEASE`, `DRIVER start` / `DRIVER stop`, `GAP`, and
+  the periodic `BLINK` line, plus the `ticks` counter and the rendering notifier's `renders` count.
+* `rust/index.html`: the probe panel and its event/telemetry split, the module hash fetch, and the
+  GL/RAF counters.
+
+Keep regardless of cleanup: the `performance.now()` clock on wasm. `std::time::Instant` traps with
+an `unreachable` instruction on `wasm32-unknown-unknown`, which takes the page down instead of
+returning a time.
+
+## Still open
+
+* Visual confirmation, native and wasm, of the sine shape, layout, fonts, and door-button placement.
+  Counters prove repaints, not that the colour ramp looks right.
+* No push to GitHub without explicit approval.
