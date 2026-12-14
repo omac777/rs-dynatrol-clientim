@@ -173,8 +173,18 @@
       // Capture the GL context Slint creates, so we can ask it directly whether it is lost
       // and whether it is still receiving draw calls. Wrapping methods is non-destructive,
       // unlike reading pixels back from a canvas whose drawing buffer is not preserved.
+      //
+      // TEMPORARY DIAGNOSTIC - remove once the wasm blink is confirmed.
+      // `preserveDrawingBuffer` is forced on for the measurement only. With it off the buffer is
+      // cleared after compositing, so neither `toDataURL` nor a DevTools screenshot can see what was
+      // actually painted: 24 consecutive captures over 10 s came back byte-identical while Rust
+      // reported the blink phase cycling. That makes the capture path blind, not the page static,
+      // and it is the difference between reading real pixels and reading a stale frame.
       const origGetContext = HTMLCanvasElement.prototype.getContext;
       HTMLCanvasElement.prototype.getContext = function (type, attrs) {
+        if (this === canvas && typeof type === 'string' && type.indexOf('webgl') === 0) {
+          attrs = Object.assign({}, attrs || {}, { preserveDrawingBuffer: true });
+        }
         const ctx = origGetContext.call(this, type, attrs);
         if (this === canvas && ctx && !ctx.__probed) {
           ctx.__probed = true;
