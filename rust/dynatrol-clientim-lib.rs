@@ -7,13 +7,15 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
-/// Build version: a hash of the sources, injected by `build.rs`. Every log line carries it.
+/// Build version: the git commit this binary came from, injected by `build.rs`. Every log line
+/// carries it. Uncommitted work gets a source-hash suffix, and a tree with no commits at all falls
+/// back to a source hash, so the tag always names the code rather than merely changing.
 ///
-/// Two identities are used for different reasons. This one names the *code*, so a line printed
+/// Two identities are used for different reasons. This one names the *source*, so a line printed
 /// with an old version proves the browser is running a stale module instance rather than the
 /// build on disk. The page separately hashes the bytes it actually fetched, which catches the
 /// other failure: a server or cache handing back an outdated file. A line from Rust therefore
-/// shows the version it was compiled from, and every page-side line shows the module hash, so
+/// shows the commit it was compiled from, and every page-side line shows the module hash, so
 /// "old instance" and "old bytes" cannot be confused with each other or with a real result.
 const DMA_BUILD: &str = env!("DMA_BUILD");
 
