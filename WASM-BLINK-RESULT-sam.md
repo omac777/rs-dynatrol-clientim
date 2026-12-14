@@ -32,14 +32,37 @@ requests rather than by the animation subsystem.
 | Phase | Observation |
 | --- | --- |
 | Toggle on | `PRESS blink local=(149.2,22.0) box=(232.5,550.0 440.0x44.0) hover=true`, then `DRIVER start from ticks=0`, `app.on_rs_request_blink_toggle: blinking:<<true>>`, `RELEASE blink` at the same local point |
+| Fullscreen button | `PRESS fullscreen local=(156.7,22.0) box=(680.5,550.0 440.0x44.0) hover=true`, `app.on_rs_fullscreenbutton_clicked`, `fullscreen:<<true>>`, `RELEASE fullscreen`, and `document.fullscreenElement` set. The box grows to 447.5 wide between press and release because entering fullscreen reflows the footer mid-click |
 | 12 s, no input | draws 3613 → 27474, increasing every second, longest stall 0 s |
 | Phase sampling | 11 distinct `progress` values across a cycle, so the sine advances rather than latching |
 | Toggle off | `DRIVER stop ticks=466`, `blinking:<<false>>` |
 | 6 s idle | draws frozen at 28931, 5 consecutive seconds with no repaint |
 | Gaps | 0 `GAP` lines, so no tick interval exceeded 250 ms |
+| Pixels, direct readback | 40 `canvas.toDataURL()` samples over ~7 s, panel hidden: 34 distinct door-centre colours, red `(249,64,64)` to green `(64,157,64)`, R spread 185, G spread 93, B fixed at 64, and a different frame hash every sample |
 
 The idle result matters as much as the animated one: the driver stops rather than spinning in the
 background, and the page returns to Slint's normal quiet-redraw behaviour.
+
+## Pixel evidence, and why an earlier attempt looked frozen
+
+Draw counts and `progress` values are internal state, so the colour was verified from rendered pixels.
+The first attempt was wrong in a way worth recording: `Page.captureScreenshot` returned
+**byte-identical PNGs across 24 captures over 10 s** while Rust reported the phase cycling from 0.328
+to 0.960. That read as "no colour change" and would have been a false negative.
+
+The cause is Slint's web backend requesting `preserveDrawingBuffer: false`. The buffer is cleared
+after compositing, so reads from outside a paint see a stale composited frame rather than what was
+drawn. Forcing the attribute on in the page's probe patch made the canvas readable, and the sweep is
+then unambiguous: consecutive samples step through the red/green mix as the sine advances, e.g.
+`(218,80,64) -> (240,69,64) -> (249,64,64) -> (247,65,64) -> (232,72,64) -> ... -> (64,157,64)`, with
+blue pinned at 64 throughout, which is what `red.mix(green, progress)` over the dark background
+should produce.
+
+Two further traps showed up while getting this. Page-level screenshot diffs also counted the probe
+panel, a fixed overlay whose telemetry text rewrites several times a second, so the largest "animated
+region" was the log itself; hiding it during capture is what made the region correspond to the map.
+And because the blink period is 3000 ms, sampling slower than that aliases onto a single phase and the
+colour looks static even when the readback works.
 
 ## Testing method notes
 
@@ -51,6 +74,11 @@ Three things invalidated earlier runs, recorded so they are not repeated.
 * Console forwarding over CDP is lossy here. The page's own ring buffer held every Rust line while
   the CDP stream delivered only some. Read the panel for discrete events; treat CDP as secondary.
 * `pkill -f falkon` matches the harness's own command line and kills the run. Use `pkill -x`.
+* The footer widths the harness predicts from the stretch ratios are wrong, because `Button` also
+  carries `min-width` from its label and Slint honours it over the ratio. At 1368x604 the blink
+  button is 440 wide, not the predicted 303. Both predicted centres still land inside their real
+  widgets, but the derivation is approximate and the `PRESS`/`RELEASE` box from Rust is the
+  authoritative geometry.
 
 ## Diagnostics to remove once the browser check passes
 
@@ -61,8 +89,9 @@ All marked `TEMPORARY DIAGNOSTIC` in source.
   `rs_pointer_press` / `rs_pointer_release`.
 * `rust/dynatrol-clientim-lib.rs`: `PRESS`, `RELEASE`, `DRIVER start` / `DRIVER stop`, `GAP`, and
   the periodic `BLINK` line, plus the `ticks` counter and the rendering notifier's `renders` count.
-* `rust/index.html`: the probe panel and its event/telemetry split, the module hash fetch, and the
-  GL/RAF counters.
+* `rust/index.html`: the probe panel and its event/telemetry split, the module hash fetch, the
+  GL/RAF counters, and the forced `preserveDrawingBuffer: true` (added only so pixels can be read
+  back for measurement).
 
 Keep regardless of cleanup: the `performance.now()` clock on wasm. `std::time::Instant` traps with
 an `unreachable` instruction on `wasm32-unknown-unknown`, which takes the page down instead of
@@ -70,6 +99,6 @@ returning a time.
 
 ## Still open
 
-* Visual confirmation, native and wasm, of the sine shape, layout, fonts, and door-button placement.
-  Counters prove repaints, not that the colour ramp looks right.
+* Visual confirmation by the user, native and wasm. The automated checks now cover rendered pixels,
+  but the sine shape, layout, fonts, and door-button placement are still a human judgement.
 * No push to GitHub without explicit approval.
