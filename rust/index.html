@@ -93,7 +93,15 @@
     (function () {
       const dbg = document.getElementById('dbg');
       const canvas = document.getElementById('canvas');
-      const evLines = [];   // clicks, rust logs, errors: always shown
+      // Two separate buffers, because they answer different questions and have opposite lifetimes.
+      //
+      //   evLines  discrete happenings: a click, a GL context, a document state change, an error.
+      //            These are rare and must not be evicted, or a one-shot event is invisible seconds
+      //            later, which is exactly how a click that fired looked like a click that did not.
+      //   telLines periodic telemetry: DIAG, BLINK, PULSE, geometry polls. Continuous, so only the
+      //            newest few matter, and they must never share an eviction budget with the above.
+      const evLines = [];
+      const telLines = [];
       const geoLines = [];  // geometry snapshots, deduped
       const fsGeo = [];     // geometry snapshots taken inside fullscreen, never evicted
       const stamp = () => (performance.now() / 1000).toFixed(2);
@@ -186,7 +194,13 @@
         if (buf.length > cap) buf.shift();
         paint();
       }
-      function ev(line, isFs) { add(evLines, `${modTag()} [${isFs ? 'FS' : '--'} t${stamp()}] ${line}`, 22); }
+      function ev(line, isFs) { add(evLines, `${modTag()} [${isFs ? 'FS' : '--'} t${stamp()}] ${line}`, 40); }
+      // Periodic telemetry, kept out of the event log so it cannot push a click off screen.
+      function tel(line, isFs) { add(telLines, `${modTag()} [${isFs ? 'FS' : '--'} t${stamp()}] ${line}`, 4); }
+      // Rust prints both kinds through one console, so classify by content. Anything unrecognised
+      // is treated as an event: a spurious event line is cheap, a lost one is not.
+      const TEL = /DIAG|BLINK n=|PULSE/;
+      function rust(line, isFs) { (TEL.test(line) ? tel : ev)('RUST ' + line, isFs); }
       function geo(line, isFs) {
         const key = line.replace(/t[0-9.]+/, '');
         const last = geoLines[geoLines.length - 1];
@@ -203,7 +217,8 @@
           fs ? '*** IN FULLSCREEN ***' : 'normal view',
           ...fsGeo.map((l) => 'FS  ' + l),
           ...geoLines.map((l) => 'NOW ' + l),
-          ...evLines,
+          ...evLines.map((l) => 'EVT ' + l),
+          ...telLines.map((l) => 'tel ' + l),
         ].join('\n');
       }
       function glStat() {
@@ -321,7 +336,7 @@
       const native = {};
       ['log', 'warn', 'error'].forEach((lvl) => {
         native[lvl] = console[lvl].bind(console);
-        console[lvl] = (...a) => { ev('RUST ' + a.join(' '), !!document.fullscreenElement); native[lvl](...a); };
+        console[lvl] = (...a) => { rust(a.join(' '), !!document.fullscreenElement); native[lvl](...a); };
       });
       window.addEventListener('error', (e) => ev('ONERROR ' + (e.message || e.error), !!document.fullscreenElement), true);
       window.addEventListener('unhandledrejection', (e) => ev('REJECT ' + e.reason, !!document.fullscreenElement), true);
@@ -329,7 +344,7 @@
       // about whether Slint is drawing; the GL draws= counter is what measures Slint.
       let frames = 0;
       (function tick() { frames++; rawRAF(tick); })();
-      setInterval(() => { ev('PULSE raf=' + frames + ' ' + glStat(), !!document.fullscreenElement); snap('poll'); }, 2000);
+      setInterval(() => { tel('PULSE raf=' + frames + ' ' + glStat(), !!document.fullscreenElement); snap('poll'); }, 2000);
       // Report which bytes this page is bound to before anything else can be measured.
       fingerprintModule().then((m) => {
         ev('BOOT served=' + m.h + ' size=' + m.size, !!document.fullscreenElement);
