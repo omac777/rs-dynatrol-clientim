@@ -1,0 +1,360 @@
+<!DOCTYPE html>
+<!-- SPDX-FileCopyrightText: Copyright (c) 2025 David Marceau -->
+<!-- SPDX-License-Identifier: MIT -->
+<html lang="en">
+<!--
+  Static host page for the WebAssembly build.
+
+  To (re)generate the build, run in this directory:
+      wasm-pack build --release --target web
+-->
+
+<head>
+  <meta charset="UTF-8">
+  <!-- Without this a phone browser emulates a wide desktop viewport and the layout
+       is rendered small then zoomed, so the responsive UI never gets a chance. -->
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>Dynatrol ClientIM (WebAssembly)</title>
+  <link rel="stylesheet" href="https://slint.dev/css/demos-v1.css">
+  <style>
+    html,
+    body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      overflow: hidden;
+      background: #101010;
+    }
+
+    /* The Slint web backend writes width/height as inline styles on the canvas to
+       match the component's preferred size. Inline styles would otherwise beat a
+       normal rule, so !important is what lets the page own the canvas size and the
+       UI resize with the browser pane instead of overflowing it. The app fits the
+       plan to the artwork's own aspect ratio internally, so any pane shape is
+       handled without cropping or stretching. */
+    #canvas {
+      display: block;
+      position: absolute;
+      inset: 0;
+      width: 100% !important;
+      height: 100% !important;
+      outline: none;
+      touch-action: none;
+    }
+
+    /* dvh tracks the mobile viewport as browser chrome hides or appears. */
+    @supports (height: 100dvh) {
+
+      #canvas {
+        height: 100dvh !important;
+      }
+    }
+
+    #spinner {
+      position: absolute;
+      inset: 0;
+      display: grid;
+      place-items: center;
+      color: #c8c8c8;
+      font: 16px/1.4 system-ui, sans-serif;
+      background: #101010;
+    }
+
+    /* TEMPORARY DIAGNOSTIC - remove after the fullscreen hit-test bug is closed. */
+    #dbg {
+      position: fixed;
+      left: 4px;
+      top: 4px;
+      z-index: 2147483647;
+      pointer-events: none;
+      color: #0f0;
+      background: rgba(0, 0, 0, 0.75);
+      font: 12px/1.35 monospace;
+      padding: 4px 6px;
+      border-radius: 4px;
+      white-space: pre;
+      max-width: 62vw;
+      max-height: 92vh;
+      overflow: hidden;
+      font-size: 10px;
+    }
+  </style>
+</head>
+
+<body>
+  <div id="spinner">Loading Dynatrol ClientIM&hellip;</div>
+  <canvas id="canvas" tabindex="0" unselectable="on"></canvas>
+  <!-- TEMPORARY DIAGNOSTIC - remove after the fullscreen hit-test bug is closed. -->
+  <div id="dbg">probe: waiting&hellip;</div>
+  <style id="nudge"></style>
+
+  <!-- TEMPORARY DIAGNOSTIC - remove after the fullscreen hit-test bug is closed. -->
+  <script>
+    (function () {
+      const dbg = document.getElementById('dbg');
+      const canvas = document.getElementById('canvas');
+      const evLines = [];   // clicks, rust logs, errors: always shown
+      const geoLines = [];  // geometry snapshots, deduped
+      const fsGeo = [];     // geometry snapshots taken inside fullscreen, never evicted
+      const stamp = () => (performance.now() / 1000).toFixed(2);
+
+      // Identity of the module this page is talking to, in two parts.
+      //
+      //   [b........] build version, a hash of the sources, printed by Rust on every line
+      //   [m........] sha256 of the wasm bytes the server hands back right now
+      //
+      // They catch different faults. A Rust line whose version is not the current build means the
+      // page is running a stale module instance (a reload in QtWebEngine reuses the live one).
+      // A hash that does not match `sha256sum pkg/..._bg.wasm` on disk means the server or cache
+      // delivered an outdated file. Without both, a measurement cannot be attributed to a build.
+      const MOD_URL = './pkg/dynatrol_clientim_lib_bg.wasm';
+      window.__mod = { h: '........', size: 0 };
+      async function fingerprintModule() {
+        try {
+          const r = await fetch(MOD_URL, { cache: 'no-store' });
+          const b = new Uint8Array(await r.arrayBuffer());
+          window.__mod.size = b.length;
+          if (window.crypto && window.crypto.subtle && window.crypto.subtle.digest) {
+            const d = await window.crypto.subtle.digest('SHA-256', b);
+            window.__mod.h = Array.from(new Uint8Array(d), (x) => x.toString(16).padStart(2, '0')).join('').slice(0, 8);
+          } else {
+            // No subtle (not a secure context): fall back to FNV-1a and say so with an `f` prefix
+            // so a fallback hash is never mistaken for one that compares against sha256sum.
+            let h = 0x811c9dc5;
+            for (let i = 0; i < b.length; i++) { h ^= b[i]; h = Math.imul(h, 0x01000193) >>> 0; }
+            window.__mod.h = 'f' + h.toString(16).padStart(7, '0');
+          }
+        } catch (e) {
+          window.__mod.h = 'ERR';
+        }
+        return window.__mod;
+      }
+      const modTag = () => `[m${window.__mod.h}]`;
+
+      // Count the frames Slint/winit asks for. winit schedules every web redraw through
+      // requestAnimationFrame, so the ratio of requests to fired callbacks to GL draws says
+      // where a frozen UI loses its frames: no requests means Slint stopped asking, requests
+      // without draws means the frame dies inside winit's event loop.
+      const rawRAF = window.requestAnimationFrame.bind(window);
+      const rawCAF = window.cancelAnimationFrame.bind(window);
+      const raf = { req: 0, fired: 0, cancel: 0, pend: 0 };
+      window.__raf = raf;
+      // The wrapper must be opt-out, so we can tell a Slint-side stall apart from an
+      // artefact of the wrapper itself. With ?nowrap the counters stay zero and only
+      // __br measures the browser's own frame delivery.
+      if (!window.location.search.includes('nowrap')) {
+        window.requestAnimationFrame = function (cb) {
+          raf.req += 1;
+          raf.pend += 1;
+          return rawRAF(function (t) {
+            raf.fired += 1;
+            raf.pend -= 1;
+            return cb(t);
+          });
+        };
+        window.cancelAnimationFrame = function (h) {
+          raf.cancel += 1;
+          return rawCAF(h);
+        };
+      }
+      // Independent proof that the browser is still delivering animation frames at all.
+      const br = { ticks: 0, last: 0 };
+      window.__br = br;
+      (function btt(t) { br.ticks += 1; br.last = t; rawRAF(btt); })();
+
+      // Capture the GL context Slint creates, so we can ask it directly whether it is lost
+      // and whether it is still receiving draw calls. Wrapping methods is non-destructive,
+      // unlike reading pixels back from a canvas whose drawing buffer is not preserved.
+      const origGetContext = HTMLCanvasElement.prototype.getContext;
+      HTMLCanvasElement.prototype.getContext = function (type, attrs) {
+        const ctx = origGetContext.call(this, type, attrs);
+        if (this === canvas && ctx && !ctx.__probed) {
+          ctx.__probed = true;
+          const g = { type, attrs: JSON.stringify(attrs || {}), draws: 0, clears: 0, ctx };
+          window.__gl = g;
+          for (const [name, counter] of [['drawArrays', 'draws'], ['drawElements', 'draws'], ['clear', 'clears']]) {
+            const orig = typeof ctx[name] === 'function' ? ctx[name].bind(ctx) : null;
+            if (orig) ctx[name] = function (...a) { g[counter]++; return orig(...a); };
+          }
+          ev('GL-CREATED ' + glStat(), !!document.fullscreenElement);
+        }
+        return ctx;
+      };
+
+      function add(buf, line, cap) {
+        buf.push(line);
+        if (buf.length > cap) buf.shift();
+        paint();
+      }
+      function ev(line, isFs) { add(evLines, `${modTag()} [${isFs ? 'FS' : '--'} t${stamp()}] ${line}`, 22); }
+      function geo(line, isFs) {
+        const key = line.replace(/t[0-9.]+/, '');
+        const last = geoLines[geoLines.length - 1];
+        if (last && last.replace(/t[0-9.]+/, '') === key) return;
+        add(geoLines, line, 4);
+        if (isFs) {
+          const k2 = line.replace(/t[0-9.]+/, '');
+          if (!fsGeo.some((f) => f.replace(/t[0-9.]+/, '') === k2)) add(fsGeo, line, 6);
+        }
+      }
+      function paint() {
+        const fs = !!document.fullscreenElement;
+        dbg.textContent = [
+          fs ? '*** IN FULLSCREEN ***' : 'normal view',
+          ...fsGeo.map((l) => 'FS  ' + l),
+          ...geoLines.map((l) => 'NOW ' + l),
+          ...evLines,
+        ].join('\n');
+      }
+      function glStat() {
+        const g = window.__gl;
+        if (!g) return 'gl=none';
+        let lost = '?';
+        try { lost = g.ctx.isContextLost(); } catch (e) { lost = 'ERR'; }
+        return `gl=${g.type} lost=${lost} draws=${g.draws} clears=${g.clears} ` +
+          `raf=${raf.req}/${raf.fired}/c${raf.cancel}/p${raf.pend} attrs=${g.attrs}`;
+      }
+      function snap(tag) {
+        const r = canvas.getBoundingClientRect();
+        const cs = getComputedStyle(canvas);
+        const fs = document.fullscreenElement;
+        // A second canvas would mean the visible image and the pointer sink diverged.
+        const all = document.querySelectorAll('canvas');
+        const extra = all.length > 1
+          ? ' CANVASES=' + Array.from(all).map((c) => {
+              const b = c.getBoundingClientRect();
+              return `${c.width}x${c.height}->${b.width.toFixed(0)}x${b.height.toFixed(0)}${c === canvas ? '*' : ''}`;
+            }).join('|')
+          : '';
+        geo(
+          `${tag} dpr=${window.devicePixelRatio} inner=${window.innerWidth}x${window.innerHeight} ` +
+          `buf=${canvas.width}x${canvas.height} box=${r.width.toFixed(0)}x${r.height.toFixed(0)} ` +
+          `fit=${cs.objectFit} pos=${cs.position} box/buf=${(r.width / canvas.width).toFixed(3)},${(r.height / canvas.height).toFixed(3)} ` +
+          `active=${document.activeElement ? document.activeElement.tagName : 'none'} ncanvas=${all.length}${extra} ${glStat()}`,
+          !!fs,
+        );
+      }
+      // Read back the composited canvas so we can tell "the shape is not in the frame"
+      // from "the shape is in the frame but the browser is not showing it". Green is the
+      // Button border, light grey is the Button fill, blue/red are the door indicators.
+      const off = document.createElement('canvas');
+      off.width = 96;
+      off.height = 48;
+      const octx = off.getContext('2d', { willReadFrequently: true });
+      function pix() {
+        try {
+          octx.drawImage(canvas, 0, 0, 96, 48);
+          const d = octx.getImageData(0, 0, 96, 48).data;
+          let green = 0, light = 0, blue = 0, red = 0, dark = 0, sum = 0;
+          for (let i = 0; i < d.length; i += 4) {
+            const R = d[i], G = d[i + 1], B = d[i + 2];
+            sum += R + G + B;
+            if (G > 110 && R < 110 && B < 110) green++;
+            else if (R > 190 && G > 190 && B > 190) light++;
+            else if (B > 150 && R < 120) blue++;
+            else if (R > 150 && B < 120) red++;
+            else if (R + G + B < 60) dark++;
+          }
+          const n = d.length / 4;
+          return `px avg=${(sum / (3 * n)).toFixed(0)} green=${green} light=${light} blue=${blue} red=${red} dark=${dark}`;
+        } catch (e) {
+          return 'px ERR ' + e.message;
+        }
+      }
+      // A lost or never-restored WebGL context looks exactly like a frozen, half-drawn UI.
+      ['webglcontextlost', 'webglcontextrestored', 'webglcontextcreationerror'].forEach((name) => {
+        canvas.addEventListener(name, (e) => ev('GL ' + name, !!document.fullscreenElement), true);
+      });
+      ['visibilitychange', 'focus', 'blur'].forEach((name) => {
+        window.addEventListener(name, () => {
+          ev(`DOC ${name} hidden=${document.hidden} focus=${document.hasFocus()}`, !!document.fullscreenElement);
+          snap(name);
+        }, true);
+      });
+      // Nudge the canvas box by a couple of pixels and back. This forces a ResizeObserver
+      // event, so Slint gets a resize and must repaint. If missing shapes come back after
+      // pressing N, the defect is repaint invalidation, not layout or hit-testing.
+      // Sampling is deliberately only on key press: reading a WebGL canvas with
+      // preserveDrawingBuffer:false can itself flush or alter the surface, so an automatic
+      // poll could cause the symptom it is meant to measure.
+      let nudged = false;
+      window.addEventListener('keydown', (e) => {
+        if (e.key === 'p' || e.key === 'P') {
+          ev('SAMPLE ' + pix(), !!document.fullscreenElement);
+          return;
+        }
+        if (e.key !== 'n' && e.key !== 'N') return;
+        nudged = !nudged;
+        const s = document.getElementById('nudge');
+        s.textContent = nudged ? '#canvas{width:calc(100% - 2px)!important;height:calc(100% - 2px)!important}' : '';
+        ev('NUDGE ' + (nudged ? 'on' : 'off'), !!document.fullscreenElement);
+        setTimeout(() => { snap('after-nudge'); ev('SAMPLE-after-nudge ' + pix(), !!document.fullscreenElement); }, 500);
+      }, true);
+      const tag = () => (document.fullscreenElement ? 'FS' : 'NORMAL');
+      ['resize', 'orientationchange', 'fullscreenchange', 'webkitfullscreenchange'].forEach((name) => {
+        window.addEventListener(name, () => {
+          snap(name);
+          setTimeout(() => snap(name + '+600'), 600);
+          setTimeout(() => snap(name + '+1500'), 1500);
+        }, true);
+      });
+      // Canvas-level: what winit actually sees (it uses offsetX/offsetY verbatim).
+      ['pointerdown', 'pointerup', 'click'].forEach((name) => {
+        canvas.addEventListener(name, (e) => {
+          const r = canvas.getBoundingClientRect();
+          ev(`CANVAS ${name} off=${e.offsetX.toFixed(0)},${e.offsetY.toFixed(0)} ` +
+             `box=${r.width.toFixed(0)}x${r.height.toFixed(0)} origin=${r.left.toFixed(0)},${r.top.toFixed(0)} ` +
+             `buf=${canvas.width}x${canvas.height} btn=${e.button} type=${e.pointerType}`,
+             !!document.fullscreenElement);
+        }, true);
+      });
+      // Window-level: proves whether a release happened but never reached the canvas,
+      // which would leave a Slint TouchArea stuck in `pressed`.
+      ['pointerdown', 'pointerup', 'pointercancel'].forEach((name) => {
+        window.addEventListener(name, (e) => {
+          const onCanvas = e.target === canvas;
+          ev(`WINDOW ${name} target=${e.target.tagName || e.target} onCanvas=${onCanvas}`,
+             !!document.fullscreenElement);
+        }, true);
+      });
+      // Rust-side notes, so a click can be classed as missed vs fired.
+      const native = {};
+      ['log', 'warn', 'error'].forEach((lvl) => {
+        native[lvl] = console[lvl].bind(console);
+        console[lvl] = (...a) => { ev('RUST ' + a.join(' '), !!document.fullscreenElement); native[lvl](...a); };
+      });
+      window.addEventListener('error', (e) => ev('ONERROR ' + (e.message || e.error), !!document.fullscreenElement), true);
+      window.addEventListener('unhandledrejection', (e) => ev('REJECT ' + e.reason, !!document.fullscreenElement), true);
+      // Liveness of the *browser* compositor. This is our own rAF loop, so it says nothing
+      // about whether Slint is drawing; the GL draws= counter is what measures Slint.
+      let frames = 0;
+      (function tick() { frames++; rawRAF(tick); })();
+      setInterval(() => { ev('PULSE raf=' + frames + ' ' + glStat(), !!document.fullscreenElement); snap('poll'); }, 2000);
+      // Report which bytes this page is bound to before anything else can be measured.
+      fingerprintModule().then((m) => {
+        ev('BOOT served=' + m.h + ' size=' + m.size, !!document.fullscreenElement);
+        snap('INIT');
+      });
+    })();
+  </script>
+
+  <script type="module">
+    import init from './pkg/dynatrol_clientim_lib.js';
+
+    try {
+      await init();
+    } catch (error) {
+      // The Slint wasm backend yields control to the browser event loop by throwing,
+      // which is expected and not a failure.
+      if (!String(error).includes("Using exceptions for control flow")) {
+        console.error(error);
+        document.getElementById("spinner").textContent = "Failed to load WebAssembly: " + error;
+        throw error;
+      }
+    } finally {
+      document.getElementById("spinner").remove();
+    }
+  </script>
+</body>
+
+</html>

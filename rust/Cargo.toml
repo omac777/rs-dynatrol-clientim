@@ -1,0 +1,36 @@
+[package]
+name = "rs-dynatrol-clientim"
+version = "1.14.0"
+authors = ["David Marceau"]
+edition = "2021"
+build = "build.rs"
+publish = false
+license = "MIT"
+
+[lib]
+crate-type = ["lib", "cdylib"]
+path = "dynatrol-clientim-lib.rs"
+name = "dynatrol_clientim_lib"
+
+[[bin]]
+path = "main.rs"
+name = "rs-dynatrol-clientim"
+
+[package.metadata.wasm-pack.profile.release]
+# wasm-pack ships prebuilt wasm-opt binaries only for x86_64/aarch64 hosts. There is
+# none for riscv64, so the optimisation step is skipped instead of failing the build.
+wasm-opt = false
+
+[dependencies]
+slint = "1.19"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
+console_error_panic_hook = "0.1"
+# `Performance` supplies the monotonic clock the blink driver runs on; `Window` is what
+# reaches it. `std::time::Instant` cannot be used here: it traps with an unreachable
+# instruction on bare wasm32-unknown-unknown.
+web-sys = { version = "0.3", features = ["console", "Performance", "Window"] }
+
+[build-dependencies]
+slint-build = "1.19"

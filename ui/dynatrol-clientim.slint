@@ -1,0 +1,250 @@
+// Fonts are imported rather than resolved from the system. A WebAssembly build has no
+// access to the host font configuration, so a UI that relies on system fonts renders with
+// whatever fallback the browser supplies, which is how the door labels lost their zeroes.
+// Importing makes the compiler embed the faces, so native and wasm draw identical glyphs.
+// Atkinson Hyperlegible Mono is licensed under the SIL Open Font License 1.1; the font
+// files and OFL.txt are vendored under ui/assets/fonts/.
+import "./assets/fonts/AtkinsonHyperlegibleMono-Regular.otf";
+import "./assets/fonts/AtkinsonHyperlegibleMono-Bold.otf";
+
+// The interface is authored against the artwork's own design canvas and mapped onto
+// whatever area it is given, so the same file works on an HD monitor, a 4K monitor, a
+// phone in the browser pane, and a phone in fullscreen. Two rules carry that:
+//
+//   * The artwork always occupies a stage with its own aspect ratio, contain-fitted and
+//     centred, so it is never stretched, never cropped, and never rotated.
+//   * The door controls are anchored to real doorways on the plan and move with the stage,
+//     while the command buttons sit in a footer below the map.
+
+global Palette  {
+    out property <color> window-background: #eee;
+    out property <color> widget-background: #ddd;
+    out property <color> widget-stroke: #888;
+    out property <color> window-border: #ccc;
+    out property <color> text-color: #666;
+    out property <color> hyper-blue: #90d1ff;
+    // One place to change the family; every text element binds to it. Declared explicitly
+    // rather than leaning on default-font-family inheritance, because the door labels sit
+    // inside a component that inherits Rectangle, and an explicit binding is unambiguous.
+    out property <string> font-family: "Atkinson Hyperlegible Mono";
+}
+
+export global DmaGlobals  {
+    in-out property<bool> blinking_toggled: false;
+    in-out property<bool> fullscreen_toggled: false;
+
+    // Position within one blink cycle, 0.0..1.0, fed to `red.mix`. The Rust side owns the clock
+    // and advances this from a timer; the binding below is then a plain function of a stored value.
+    //
+    // Deliberately not `animation-tick()`. That form hands repainting to Slint's animation
+    // subsystem, and on the web backend the winit event loop only keeps calling `request_redraw`
+    // while `has_active_animations()` holds, a flag refreshed from the animation cache during a
+    // paint. Driving that from .slint gives no handle on the cycle, so the animation lives in
+    // Rust where its state is held explicitly and the repaint is requested directly.
+    in-out property<float> blink-progress: 0.5;
+} //end DmaGlobals
+
+component Label inherits Text {
+    color: Palette.text-color;
+    font-family: Palette.font-family;
+}
+
+component Button inherits TouchArea {
+    in property text <=> t.text;
+
+    min-height: t.min-height;
+    min-width: t.min-width + 10px;
+
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        border-width: 3px;
+        border-color: root.pressed ? black : green;
+        border-radius: 20px;
+        background: root.pressed ? Palette.widget-background.darker(30%) : Palette.widget-background;
+
+        t := Label {
+            y: 0;
+            width: 100%;
+            height: 100%;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// Sized by its layout cell rather than a fixed pixel size, so it scales with the window.
+component BlinkingButton inherits Rectangle {
+    in-out property text <=> txt.text;
+    callback clicked <=> touch.clicked;
+
+    min-width: 60px;
+    min-height: 44px;
+    border-width: 5px;
+    border-color: purple; // Outer border
+    background: DmaGlobals.blinking_toggled
+        ? red.mix(green, DmaGlobals.blink-progress)
+        : blue;
+
+    Rectangle {
+        width: parent.width - 10px; // Inner rectangle is smaller by the border width
+        height: parent.height - 10px;
+        border-width: 5px; // Inner border width
+        border-color: red; // Inner border color
+	txt := Text {
+            x: (parent.width - self.width)/2 + (touch.pressed ? 2px : 0);
+            y: (parent.height - self.height)/2 + (touch.pressed ? 1px : 0);
+            color: touch.pressed ? #fff : #eee;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            font-family: Palette.font-family;
+        } //end Text
+    }
+     touch := TouchArea {
+         width: parent.width;
+         height: parent.height;
+     } //end TouchArea
+}
+
+// A door indicator sitting on top of its doorway in the plan. Sizes are expressed in
+// artwork units and scaled by the stage fit, so a door reads as part of the map at every
+// window size. The clamp keeps it tappable when the map is rendered very small, and keeps
+// it from smothering the plan when the map is rendered very large.
+component DoorButton inherits BlinkingButton {
+    in property <float> fit;
+    // A component's own geometry cannot refer to `parent`, so the stage size is handed in
+    // and the centre offset is derived from it.
+    in property <length> stage-w;
+    in property <length> stage-h;
+    in property <float> fx: 0.5;
+    in property <float> fy: 0.5;
+    in property <string> label;
+
+    // Design size in artwork units against the 1923-wide canvas.
+    property <float> base-w: 130;
+    property <float> base-h: 52;
+
+    width: min(max(base-w * fit, 86), 200) * 1px;
+    height: min(max(base-h * fit, 36), 80) * 1px;
+
+    // Centred on the doorway the fractions point at.
+    x: (stage-w * fx) - (self.width / 2);
+    y: (stage-h * fy) - (self.height / 2);
+    text: label;
+}
+
+export component ClientIMMainWindow inherits Window {
+    callback rs_request_blink_toggle(); //external function
+    callback rs_blinkingbutton_clicked(); //external function
+    callback rs_request_fullscreen_toggle(); //external function
+    callback rs_fullscreenbutton_clicked(); //external function
+
+    title: "ClientIMMainWindow";
+    default-font-family: Palette.font-family;
+
+    // ---- responsive geometry -------------------------------------------------
+    // The artwork is 1923x1075, which is HD to within a rounding error. Fitting the
+    // stage to the artwork's own ratio rather than to a nominal 16:9 means the plan is
+    // never distorted and needs no internal letterbox bars, while still presenting as
+    // HD on the tier-one display.
+    property <float> art-w: 1923;
+    property <float> art-h: 1075;
+
+    // Native default is HD; the web canvas is sized by CSS instead.
+    preferred-width: 1280px;
+    preferred-height: 720px;
+
+    // ---- footer -------------------------------------------------------------
+    // The command buttons live below the map. The footer is sized independently of the
+    // stage so its targets stay tappable when the map is small, such as a phone held in
+    // portrait, and it wraps to two rows once the window gets narrow.
+    out property <bool> narrow: self.width < 620px;
+    out property <float> rows: narrow ? 2 : 1;
+    property <length> cell-h: 44px;
+    property <length> gap: 8px;
+    property <length> pad: 10px;
+    out property <length> foot-h: (rows * cell-h) + ((rows - 1) * gap) + (2 * pad);
+
+    // ---- stage fit ----------------------------------------------------------
+    // Contain-fit the artwork into what is left after the footer, leaving a margin so
+    // the plan never touches the window edge.
+    property <length> margin: 12px;
+    out property <length> avail-w: max(self.width - (2 * margin), 1px);
+    out property <length> avail-h: max(self.height - foot-h - (2 * margin), 1px);
+    out property <float> fit: min(avail-w / 1px / art-w, avail-h / 1px / art-h);
+    out property <length> stage-w: art-w * fit * 1px;
+    out property <length> stage-h: art-h * fit * 1px;
+
+    background: #101010;
+
+    // ---- the plan -----------------------------------------------------------
+    stage := Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: root.margin + ((parent.height - root.foot-h - (2 * root.margin) - self.height) / 2);
+        width: root.stage-w;
+        height: root.stage-h;
+        clip: true;
+
+        Image {
+            width: 100%;
+            height: 100%;
+            // The stage carries the image's own ratio, so fill is exact: no cropping and
+            // no stretching at any window size or device.
+            image-fit: fill;
+            source: @image-url("assets/M9999.png");
+        }
+
+        // ---- door controls, anchored to doorways on the plan ----------------
+        // Positions are fractions of the artwork, measured from the door swings drawn in
+        // the plan, so each control stays on its doorway as the stage scales. `fit` is
+        // handed down because a child component cannot reach the stage's id.
+        DoorButton {
+            label: "D001"; fit: root.fit; stage-w: root.stage-w; stage-h: root.stage-h;
+            fx: 0.156; fy: 0.237;
+            clicked => { root.rs_blinkingbutton_clicked(); }
+        }
+        DoorButton {
+            label: "D002"; fit: root.fit; stage-w: root.stage-w; stage-h: root.stage-h;
+            fx: 0.203; fy: 0.739;
+            clicked => { root.rs_blinkingbutton_clicked(); }
+        }
+        DoorButton {
+            label: "D003"; fit: root.fit; stage-w: root.stage-w; stage-h: root.stage-h;
+            fx: 0.559; fy: 0.605;
+            clicked => { root.rs_blinkingbutton_clicked(); }
+        }
+        DoorButton {
+            label: "D004"; fit: root.fit; stage-w: root.stage-w; stage-h: root.stage-h;
+            fx: 0.634; fy: 0.712;
+            clicked => { root.rs_blinkingbutton_clicked(); }
+        }
+    } //end stage
+
+    // ---- footer: GridBag-style weighted layout, centred under the map -------
+    GridLayout {
+        x: (parent.width - self.width) / 2;
+        y: parent.height - self.height;
+        width: min(parent.width, root.stage-w);
+        height: root.foot-h;
+        spacing: root.gap;
+        padding: root.pad;
+
+        Button {
+            col: narrow ? 0 : 0; row: narrow ? 1 : 0; horizontal-stretch: 1;
+            text: "Toggle Blinking";
+            clicked => { root.rs_request_blink_toggle(); }
+        } //end Button
+        Button {
+            col: narrow ? 0 : 1; row: narrow ? 0 : 0; horizontal-stretch: 2;
+            // Read the window's own state rather than the mirror flag: the backend keeps
+            // `full-screen` in step with the platform, so leaving fullscreen with Esc or a
+            // window-manager gesture updates the label without extra signalling.
+            text: root.full-screen ? "exit fullscreen" : "fullscreen toggle";
+            clicked => {
+                root.rs_fullscreenbutton_clicked(); //call external function
+                root.rs_request_fullscreen_toggle(); //call external function
+                root.full-screen = DmaGlobals.fullscreen_toggled;
+            } //end clicked
+        } //end fullscreen toggle button
+    } //end GridLayout
+} //end ClientIMMainWindow

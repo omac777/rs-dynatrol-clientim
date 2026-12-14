@@ -1,0 +1,16 @@
+# Cargo and wasm-pack output live under rust/
+rust/target/
+rust/pkg/
+rust/pkg-sam/
+target/
+pkg/
+
+*.wasm
+
+# Shell history kept beside the sources; not part of the project
+myRustSlintWasmHistory.txt
+
+# Editor and backup leftovers
+*~
+*.bak
+*.txt~
