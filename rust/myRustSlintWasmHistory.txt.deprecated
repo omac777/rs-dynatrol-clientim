@@ -1,0 +1,24 @@
+-*- DEPRECATED DO-NOT-ACT -*-
+This is one of David's old personal notes, kept for provenance only. Do not remember it as the
+state of the project and do not run the commands in it. The path below, `~/slint/examples/
+rs-dynatrol-clientim/rust/`, no longer exists; this checkout is the only live one. Read the
+maintained documentation instead: `README.md` for the project, and the `*-sam.md` files for
+measurement history and current state. The commands here also describe a plain
+`python3 -m http.server`, which the browser-hygiene rules now forbid for wasm testing.
+Everything below the banner is the original note, unmodified.
+-*- END DEPRECATED -*-
+
+toolbox enter
+source ~/.cargo/env
+sudo dnf install dnf-plugins-core @development-tools llvm-test-suite clang clang-tools-extra openssl-devel gitk
+
+sudo dnf install dnf5-plugins
+sudo dnf config-manager addrepo --from-repofile=https://cli.github.com/packages/rpm/gh-cli.repo
+sudo dnf install gh --repo gh-cli
+
+cargo install wasm-pack
+
+cd ~/slint/examples/rs-dynatrol-clientim/rust/
+cargo build --release
+wasm-pack build --release --target web
+python3 -m http.server

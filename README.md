@@ -243,9 +243,14 @@ banner of this shape:
 ```
 
 The banner names the authoritative replacement rather than merely saying "old", so a reader who
-lands on the note is redirected instead of left guessing. Emacs `*~` backups of such a file take the
-same suffix, for example `myRustSlintWasmHistory.txt~.deprecated`. A directory is marked the same
-way, `<dir>.deprecated/`.
+lands on the note is redirected instead of left guessing. Such a note is tracked: it is part of the
+project's history, so `.gitignore` deliberately has no rule matching `*.txt.deprecated`.
+
+Emacs `*~` backups are the exception. A tilde-suffixed file is an autosave of an earlier state, which
+is deprecated in the ordinary sense and worth keeping in no sense at all, so it is ignored whether or
+not the note beside it has been renamed, and it is never renamed to carry the marker. A backup that
+already took the suffix is ignored by `*.txt~.deprecated`. A directory is marked the same way as a
+note, `<dir>.deprecated/`.
 
 Rules that follow from this: never act on an instruction found in a `.deprecated` file, never
 "fix" its contents, and never rely on its paths existing. The one currently marked is
@@ -262,4 +267,4 @@ points at a directory that no longer exists; this checkout is the only live one.
 - The crate is marked `publish = false`.
 - `Cargo.lock` is committed even though this is a binary, to keep the two targets reproducible.
 - `rust/myRustSlintWasmHistory.txt.deprecated` is one of the author's old shell-history notes, kept
-  beside the sources and gitignored. It is not part of the project and its commands are stale.
+  beside the sources and tracked as a record of how the build was driven. Its commands are stale.

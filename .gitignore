@@ -7,14 +7,14 @@ pkg/
 
 *.wasm
 
-# Shell history kept beside the sources; not part of the project. Matched by stem so the
-# .deprecated suffix added by the naming convention keeps it ignored.
-myRustSlintWasmHistory.txt*
-
-# Editor and backup leftovers
+# Editor and backup leftovers. A tilde-suffixed file is an Emacs autosave of an earlier state, so
+# it is never worth keeping in git, and that stays true after a deprecated-note rename gives it a
+# second suffix.
 *~
 *.bak
 *.txt~
-# Deprecated note convention: an obsolete personal note is renamed to <name>.deprecated and
-# carries a banner instead of being deleted, so the provenance stays readable.
-*.deprecated
+*.txt~.deprecated
+
+# Deprecated note convention: an obsolete personal note is renamed to <name>.txt.deprecated and
+# carries a DEPRECATED DO-NOT-ACT banner. Those notes are tracked, which is why no rule above
+# matches *.txt.deprecated. See "Deprecated notes" in README.md.
