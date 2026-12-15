@@ -1,7 +1,7 @@
 # Wasm blink: result
 
 Status: **resolved and measured** on Falkon / QtWebEngine 6.11.2 (riscv64), 2026-12-14.
-Build under test: commit `34e5c82`, module `5e0e0c07`, 7208318 B. Served from
+Build under test: commit `3e2361b`, module `45f1b3a2`, 7208318 B. Served from
 `http://127.0.0.1:8142/index.html`.
 
 ## The fix
@@ -31,6 +31,8 @@ each phase against **its own** Falkon instance, launched with
 `QTWEBENGINE_CHROMIUM_FLAGS="--remote-debugging-port=9333"`: `onepixel-sam.py` for the pixel sweep,
 `final-sam.py` for the on/off behaviour. A run is only valid when three identities agree: local wasm
 hash, deployed hash, and served hash, with the Rust `[b...]` tag matching `HEAD`.
+
+Values from the final two-instance run; later builds at `3e2361b` / `45f1b3a2` reproduce them.
 
 | Phase | Observation |
 | --- | --- |
@@ -132,4 +134,5 @@ deploy tree copies it in. Delete it after every sync, then verify with
 
 * Visual confirmation by the user, native and wasm. The automated checks now cover rendered pixels,
   but the sine shape, layout, fonts, and door-button placement are still a human judgement.
-* No push to GitHub without explicit approval.
+* No push to GitHub: the repo has **no remote configured**, so pushing needs a remote URL first,
+  plus explicit approval. All work so far is local commits on `main`.
