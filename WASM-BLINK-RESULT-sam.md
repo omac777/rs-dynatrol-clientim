@@ -1,7 +1,7 @@
 # Wasm blink: result
 
 Status: **resolved and measured** on Falkon / QtWebEngine 6.11.2 (riscv64), 2026-12-14.
-Build under test: commit `792847b`, module `aa65a37f`, 7208318 B. Served from
+Build under test: commit `34e5c82`, module `5e0e0c07`, 7208318 B. Served from
 `http://127.0.0.1:8142/index.html`.
 
 ## The fix
@@ -26,23 +26,25 @@ requests rather than by the animation subsystem.
 
 ## Measurement
 
-`~/.jcode/scratch/final-sam.py` drives the on/off behaviour test, `onepixel-sam.py` the pixel sweep,
-and `run-all-sam.sh` rebuilds, deploys, launches Falkon with
-`QTWEBENGINE_CHROMIUM_FLAGS="--remote-debugging-port=9333"` and runs both. A run is only valid when
-three identities agree: local wasm hash, deployed hash, and served hash, with the Rust `[b...]` tag
-matching `HEAD`.
+`~/.jcode/scratch/verify-sam.sh` is the current entry point. It checks the build identity, then runs
+each phase against **its own** Falkon instance, launched with
+`QTWEBENGINE_CHROMIUM_FLAGS="--remote-debugging-port=9333"`: `onepixel-sam.py` for the pixel sweep,
+`final-sam.py` for the on/off behaviour. A run is only valid when three identities agree: local wasm
+hash, deployed hash, and served hash, with the Rust `[b...]` tag matching `HEAD`.
 
 | Phase | Observation |
 | --- | --- |
 | Toggle on | `PRESS blink local=(149.2,22.0) box=(232.5,550.0 440.0x44.0) hover=true`, then `DRIVER start from ticks=0`, `app.on_rs_request_blink_toggle: blinking:<<true>>`, `RELEASE blink` at the same local point |
 | Fullscreen button | `PRESS fullscreen local=(156.7,22.0) box=(680.5,550.0 440.0x44.0) hover=true`, `app.on_rs_fullscreenbutton_clicked`, `fullscreen:<<true>>`, `RELEASE fullscreen`, and `document.fullscreenElement` set. The box grows to 447.5 wide between press and release because entering fullscreen reflows the footer mid-click |
-| 12 s, no input | draws 3613 → 27474, increasing every second, longest stall 0 s |
-| Phase sampling | 11 distinct `progress` values across a cycle, so the sine advances rather than latching |
-| Toggle off | `DRIVER stop ticks=466`, `blinking:<<false>>` |
-| 6 s idle | draws frozen at 28931, 5 consecutive seconds with no repaint |
+| 12 s, no input | draws 6958 → 21516, increasing every second, longest stall 0 s |
+| Toggle off | `DRIVER stop ticks=327`, `blinking:<<false>>` |
+| 6 s idle | draws frozen at 22268 for 5 consecutive seconds, so the page returns to Slint's quiet-redraw behaviour |
 | Gaps | 0 `GAP` lines, so no tick interval exceeded 250 ms |
-| Pixels, direct readback | 60 `canvas.toDataURL()` samples on a freshly launched instance, ~50 ms apart, panel hidden: **51 distinct frames, 50 distinct door-centre colours**, red `(249,80,80)` to green `(79,164,79)`, R spread 170, G spread 86 |
-| Earlier readback run | 40 samples, 34 distinct colours, red `(249,64,64)` to green `(64,157,64)`, B pinned at 64 |
+| Pixels, direct readback | 60 `canvas.toDataURL()` samples ~50 ms apart, panel hidden: **57 distinct frames, 53 distinct door-centre colours**, `(80,79,·)` to `(249,165,·)`, R spread 169, G spread 86 |
+
+The earlier run at commit `792847b` agreed: draws 3613 → 27474 over 12 s, 11 distinct `progress`
+values across a cycle, `DRIVER stop ticks=466`, idle frozen at 28931, and a 40-sample readback giving
+34 distinct colours from red `(249,64,64)` to green `(64,157,64)` with blue pinned at 64.
 
 The idle result matters as much as the animated one: the driver stops rather than spinning in the
 background, and the page returns to Slint's normal quiet-redraw behaviour.
@@ -73,22 +75,28 @@ returned the flat `#101010` window background for every cell, because the read f
 `bindFramebuffer(null)` while Slint renders into its own target. Hooking `clear` is also useless:
 it fired about 4 times in 5 seconds, so Slint clears through `clearBufferfv` rather than `glClear`.
 
-The canvas readback is still racy, which is worth knowing before trusting a run. On a long-lived
-instance it eventually returns the same stale frame every time (hash `602b61c8` appeared at the tail
-of an otherwise good sweep, and reproduced exactly in the blind screenshot run). So the result only
-counts when the frame hashes actually vary, and a pixel check should run against a freshly launched
-browser rather than a tab that has been open for many toggles.
+The canvas readback is racy in a way that constrains how it can be used. On an instance that has been
+running a while it eventually returns the same stale frame every time (hash `602b61c8` appeared at the
+tail of an otherwise good sweep, and reproduced exactly in the blind screenshot run), so the result
+only counts when the frame hashes actually vary. Worse, the sweep itself degrades the instance: 60
+`toDataURL` encodes against a buffer held open by `preserveDrawingBuffer: true` is heavy enough that a
+behaviour test run *afterwards on the same instance* reported an 11 s stall and 3 `GAP` lines, reading
+as `FAIL: still stalling`. The identical behaviour test on a fresh instance passed with 0 gaps. Each
+phase therefore needs its own browser, which is what `verify-sam.sh` now enforces.
 
 ## Testing method notes
 
-Three things invalidated earlier runs, recorded so they are not repeated.
+Four things invalidate runs or break the deployment rules, recorded so they are not repeated.
 
 * `--remote-debugging-port` on Falkon's own command line is ignored. It is a Chromium flag and has
   to reach QtWebEngine through `QTWEBENGINE_CHROMIUM_FLAGS`, which is also what enables
   `--remote-allow-origins`.
 * Console forwarding over CDP is lossy here. The page's own ring buffer held every Rust line while
   the CDP stream delivered only some. Read the panel for discrete events; treat CDP as secondary.
-* `pkill -f falkon` matches the harness's own command line and kills the run. Use `pkill -x`.
+* `pkill -f falkon` matches the harness's own command line and kills the run, including the wrapper
+  shell that issued it. Kill by exact name (`pkill -x`) or by the pid captured at launch.
+* The pixel sweep and the behaviour test cannot share one browser instance, because the sweep
+  degrades the instance it runs on. See the note above; `verify-sam.sh` gives each phase its own.
 * The footer widths the harness predicts from the stretch ratios are wrong, because `Button` also
   carries `min-width` from its label and Slint honours it over the ratio. At 1368x604 the blink
   button is 440 wide, not the predicted 303. Both predicted centres still land inside their real
@@ -97,7 +105,8 @@ Three things invalidated earlier runs, recorded so they are not repeated.
 
 ## Diagnostics to remove once the browser check passes
 
-All marked `TEMPORARY DIAGNOSTIC` in source.
+The automated checks pass, so this list is now actionable. All items are marked
+`TEMPORARY DIAGNOSTIC` in source.
 
 * `ui/dynatrol-clientim.slint`: `PointerProbe` struct, `probe-name`, `pressed-probe` /
   `released-probe` callbacks and the `changed pressed` block, the two footer wirings, and
@@ -111,6 +120,13 @@ All marked `TEMPORARY DIAGNOSTIC` in source.
 Keep regardless of cleanup: the `performance.now()` clock on wasm. `std::time::Instant` traps with
 an `unreachable` instruction on `wasm32-unknown-unknown`, which takes the page down instead of
 returning a time.
+
+## Deploy tree hygiene
+
+The deployment directory is not a git source of truth and must hold no git metadata. `wasm-pack
+build` writes a one-byte `*` ignore file as `pkg/.gitignore`, so an `rsync -a --delete pkg` into the
+deploy tree copies it in. Delete it after every sync, then verify with
+`find "$D" -name '.git*'` returning nothing. `verify-sam.sh` reports that count as `gitmd`.
 
 ## Still open
 
