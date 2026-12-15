@@ -26,8 +26,11 @@ requests rather than by the animation subsystem.
 
 ## Measurement
 
-`~/.jcode/scratch/final-sam.py`, browser launched with
-`QTWEBENGINE_CHROMIUM_FLAGS="--remote-debugging-port=9333"`.
+`~/.jcode/scratch/final-sam.py` drives the on/off behaviour test, `onepixel-sam.py` the pixel sweep,
+and `run-all-sam.sh` rebuilds, deploys, launches Falkon with
+`QTWEBENGINE_CHROMIUM_FLAGS="--remote-debugging-port=9333"` and runs both. A run is only valid when
+three identities agree: local wasm hash, deployed hash, and served hash, with the Rust `[b...]` tag
+matching `HEAD`.
 
 | Phase | Observation |
 | --- | --- |
@@ -38,7 +41,8 @@ requests rather than by the animation subsystem.
 | Toggle off | `DRIVER stop ticks=466`, `blinking:<<false>>` |
 | 6 s idle | draws frozen at 28931, 5 consecutive seconds with no repaint |
 | Gaps | 0 `GAP` lines, so no tick interval exceeded 250 ms |
-| Pixels, direct readback | 40 `canvas.toDataURL()` samples over ~7 s, panel hidden: 34 distinct door-centre colours, red `(249,64,64)` to green `(64,157,64)`, R spread 185, G spread 93, B fixed at 64, and a different frame hash every sample |
+| Pixels, direct readback | 60 `canvas.toDataURL()` samples on a freshly launched instance, ~50 ms apart, panel hidden: **51 distinct frames, 50 distinct door-centre colours**, red `(249,80,80)` to green `(79,164,79)`, R spread 170, G spread 86 |
+| Earlier readback run | 40 samples, 34 distinct colours, red `(249,64,64)` to green `(64,157,64)`, B pinned at 64 |
 
 The idle result matters as much as the animated one: the driver stops rather than spinning in the
 background, and the page returns to Slint's normal quiet-redraw behaviour.
@@ -63,6 +67,17 @@ panel, a fixed overlay whose telemetry text rewrites several times a second, so 
 region" was the log itself; hiding it during capture is what made the region correspond to the map.
 And because the blink period is 3000 ms, sampling slower than that aliases onto a single phase and the
 colour looks static even when the readback works.
+
+`readPixels` is not a way around this. Hooked inside Slint's own `drawArrays`/`drawElements` it
+returned the flat `#101010` window background for every cell, because the read forces
+`bindFramebuffer(null)` while Slint renders into its own target. Hooking `clear` is also useless:
+it fired about 4 times in 5 seconds, so Slint clears through `clearBufferfv` rather than `glClear`.
+
+The canvas readback is still racy, which is worth knowing before trusting a run. On a long-lived
+instance it eventually returns the same stale frame every time (hash `602b61c8` appeared at the tail
+of an otherwise good sweep, and reproduced exactly in the blind screenshot run). So the result only
+counts when the frame hashes actually vary, and a pixel check should run against a freshly launched
+browser rather than a tab that has been open for many toggles.
 
 ## Testing method notes
 
