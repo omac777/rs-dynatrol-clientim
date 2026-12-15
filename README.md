@@ -259,6 +259,8 @@ points at a directory that no longer exists; this checkout is the only live one.
 
 ## Implementation state
 
+- The native app works on both of the author's Fedora 45 machines: Milk-V Titan (`riscv64`) and
+  ThinkCentre (`x86_64`).
 - The WebAssembly target is on hold. Native works; Falkon on the Milk-V Titan grays out after a few
   seconds of blinking, with the cause unresolved and one confound never excluded. See
   `WASM-FALKON-STATE-sam.md` for the measurements, the retracted claims, and the state being carried

@@ -23,13 +23,28 @@ desktop AMD card on Mesa. A WebGL2 page failing here is not obviously a capabili
 
 ## What works
 
-The native binary, `rust/target/release/rs-dynatrol-clientim`, blinks correctly and indefinitely.
-The author ran it on 2026-12-15 and reported no graying. That single fact clears a lot:
+**The native app works on both machines the author owns, on Fedora 45:**
+
+| Machine | Arch | Native app |
+|---|---|---|
+| Milk-V Titan | `riscv64` | works, blinks correctly and indefinitely |
+| ThinkCentre | `x86_64` | works |
+
+The Titan result was confirmed in this session on 2026-12-15 by the author running
+`rust/target/release/rs-dynatrol-clientim` directly and reporting no graying. The ThinkCentre result
+is the author's own prior experience on that machine, not something measured here, since this checkout
+is on the Titan.
+
+That contrast is the whole point of the record: the same Rust and the same `.slint` are fine natively
+on both architectures, and only the WebAssembly page in Falkon on the Titan degrades. So the fault is
+not architecture-specific and not in the application code.
+
+The native result on the Titan clears a lot:
 
 - `BlinkDriver`, the 3000 ms sine, and the `performance.now()` clock are correct.
 - The `BlinkingButton::background` binding, `red.mix(green, DmaGlobals.blink-progress)`, is correct.
 - The toggle plumbing from the button through `rs_request_blink_toggle` into Rust and back is correct.
-- Nothing in `.slint` or in the Rust library is at fault.
+- Nothing in `.slint` or in the Rust library is at fault, on either architecture.
 
 Layout and hit-testing were also confirmed good on the web build in the same session: a press at
 `local=(245.7,20.0)` inside `box=(680.5,550.0)` hit the intended button, and `RELEASE` followed with
