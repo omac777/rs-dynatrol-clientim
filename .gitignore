@@ -7,10 +7,14 @@ pkg/
 
 *.wasm
 
-# Shell history kept beside the sources; not part of the project
-myRustSlintWasmHistory.txt
+# Shell history kept beside the sources; not part of the project. Matched by stem so the
+# .deprecated suffix added by the naming convention keeps it ignored.
+myRustSlintWasmHistory.txt*
 
 # Editor and backup leftovers
 *~
 *.bak
 *.txt~
+# Deprecated note convention: an obsolete personal note is renamed to <name>.deprecated and
+# carries a banner instead of being deleted, so the provenance stays readable.
+*.deprecated

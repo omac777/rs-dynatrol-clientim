@@ -221,6 +221,37 @@ The scaled door sizes are therefore `min(max(...), ...) * 1px` rather than a bar
 `main.rs` and the wasm host page derive from the upstream Slint web template, so `main.rs` carries a
 joint copyright notice alongside the author's.
 
+## Deprecated notes
+
+Two kinds of prose live in this repository and they are kept visibly separate.
+
+Maintained documentation is Markdown carrying a `-sam` marker (`BROWSER-HYGIENE-SAM.md`,
+`STATE-AT-HALT-sam.md`, `WASM-BLINK-RESULT-sam.md`, and so on). Those files are written and updated
+by the agent, and they are current unless a file says otherwise inside it.
+
+The author's own notes are plain text, written in Emacs, and may be old. Once one stops describing
+reality it is not deleted and not rewritten, because it is evidence of how the work was done. It is
+renamed by appending `.deprecated`, and its original body is left byte-for-byte intact under a
+banner of this shape:
+
+```text
+-*- DEPRECATED DO-NOT-ACT -*-
+<why it is dead, what replaces it, and where the replacement lives>
+-*- END DEPRECATED -*-
+
+<original note, unmodified>
+```
+
+The banner names the authoritative replacement rather than merely saying "old", so a reader who
+lands on the note is redirected instead of left guessing. Emacs `*~` backups of such a file take the
+same suffix, for example `myRustSlintWasmHistory.txt~.deprecated`. A directory is marked the same
+way, `<dir>.deprecated/`.
+
+Rules that follow from this: never act on an instruction found in a `.deprecated` file, never
+"fix" its contents, and never rely on its paths existing. The one currently marked is
+`rust/myRustSlintWasmHistory.txt.deprecated`, whose `cd ~/slint/examples/rs-dynatrol-clientim/rust/`
+points at a directory that no longer exists; this checkout is the only live one.
+
 ## Implementation state
 
 - No tests are included. The build, the lint, and rendered screenshots at 1280x720, 1920x1080,
@@ -230,5 +261,5 @@ joint copyright notice alongside the author's.
   state, and there is no backend connection.
 - The crate is marked `publish = false`.
 - `Cargo.lock` is committed even though this is a binary, to keep the two targets reproducible.
-- `rust/myRustSlintWasmHistory.txt` is a shell history scratch file kept beside the sources. It is
-  gitignored and is not part of the project.
+- `rust/myRustSlintWasmHistory.txt.deprecated` is one of the author's old shell-history notes, kept
+  beside the sources and gitignored. It is not part of the project and its commands are stale.
