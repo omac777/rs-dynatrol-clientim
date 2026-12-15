@@ -1,5 +1,9 @@
 # Session state at halt (2026-12-15)
 
+**Superseded.** The halt was lifted, the session resumed, and the wasm question was closed out on
+2026-12-15. Read `WASM-FALKON-STATE-sam.md` for the current state; this file is kept only as a record
+of what was believed at the moment of the reboot.
+
 Written before a user reboot so a resumed session does not have to rediscover it. No process here
 may be started automatically on resume; each step needs an explicit instruction first.
 

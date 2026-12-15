@@ -259,6 +259,10 @@ points at a directory that no longer exists; this checkout is the only live one.
 
 ## Implementation state
 
+- The WebAssembly target is on hold. Native works; Falkon on the Milk-V Titan grays out after a few
+  seconds of blinking, with the cause unresolved and one confound never excluded. See
+  `WASM-FALKON-STATE-sam.md` for the measurements, the retracted claims, and the state being carried
+  to an x86_64 machine for a retry.
 - No tests are included. The build, the lint, and rendered screenshots at 1280x720, 1920x1080,
   3840x2160, 1024x768, 390x844, and 844x390 are the check; interactive behaviour is verified by
   hand.
