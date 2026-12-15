@@ -24,6 +24,13 @@
       height: 100%;
       overflow: hidden;
       background: #101010;
+      /* demos-v1.css is linked in and sets body { max-width: 1100px; min-height: 100vh; },
+         which the rules above do not override. That caps the page narrower than the pane and
+         lets it grow past the viewport, so the canvas gets scrollbars. Undo it, and make body
+         the positioned ancestor so #canvas sizes to the body box instead of the viewport. */
+      position: relative;
+      max-width: none;
+      min-height: 0;
     }
 
     /* The Slint web backend writes width/height as inline styles on the canvas to
