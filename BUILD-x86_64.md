@@ -6,7 +6,8 @@ Commit date: 2026-12-14T23:06:59-05:00 ("Record that the native app works on bot
 Working tree at build time: clean (`git status --porcelain` empty for all build inputs)
 Both artifacts embed the build stamp `9803828`, so both are traceable to that commit.
 
-Scope of this document: **build only**. Neither artifact was executed, and no tests were run.
+Scope: the two builds are documented in §4 and §5. §8 records the runtime verification that was
+done afterwards, which supersedes the original "build only" scope of this document.
 
 ---
 
@@ -291,3 +292,133 @@ python3 -c "print(open('pkg/dynatrol_clientim_lib_bg.wasm','rb').read().find(b'9
 ```
 
 Step 4 should print `True`. If it prints `False`, the build used the stale default toolchain.
+
+---
+
+## 8. Runtime verification of the WebAssembly build
+
+The wasm module built in §5 (`d31827a8`, 7,211,821 bytes) was served from the crate directory and
+loaded in a real browser. The native binary in §4 was confirmed working separately by the author
+on both Fedora 45 machines, see commit `9803828`.
+
+### Serving it
+
+The repository ships no wasm dev server that works here, so a 20-line stdlib server was used
+outside the repo at `../serve-wasm.py`. It exists only to add the one header the module needs:
+
+    Content-Type: application/wasm
+
+Python's `http.server` serves `.wasm` as `application/octet-stream`, which makes
+`WebAssembly.instantiateStreaming` reject the module. It also sets `Cache-Control: no-store` on
+`.wasm`, `.js` and `.html`, because a cached module silently invalidates every measurement taken
+against it. Run it from `rust/`:
+
+    python3 ../serve-wasm.py --port 8000 --bind 127.0.0.1 .
+
+The page prints its own module hash as `[m........]` in the diagnostics overlay, so a screenshot
+is self-identifying. `?diag=1` shows the overlay; `d` toggles it.
+
+### Turning the diagnostics off
+
+The overlay was marked `TEMPORARY DIAGNOSTIC` throughout and was covering the scene. With the wasm
+build now confirmed working, it is hidden by default rather than deleted, so the instrumentation is
+still available if a browser-specific problem reappears. Changes are confined to `rust/index.html`
+and need no rebuild, because the overlay is host-page code, not Slint:
+
+| Control | Effect |
+| --- | --- |
+| (default) | Overlay hidden |
+| `d` | Toggle the overlay for the rest of the session |
+| `?diag=1` | Start with the overlay visible; combines with the existing `?nowrap` |
+
+Collection continues while hidden, so pressing `d` mid-session restores recent history instead of
+an empty panel. `paint()` returns early when hidden, so the DOM write is skipped.
+
+The `Toggle Blinking` and `fullscreen toggle` buttons are **not** diagnostics and were left alone.
+They are Slint elements (`ui/dynatrol-clientim.slint:297` and `:309`). The whole application UI is
+rendered into the single canvas by Slint's web backend; the only DOM on the page is the test
+harness (`#spinner`, `#canvas`, `#dbg`, `#nudge`). That is why this toggle has to live in the page
+script and cannot be expressed in `.slint`.
+
+Verified with a jsdom harness driving the real inline script: 12 assertions covering the default
+hidden state, both `d` transitions, history retention across a hide, `?diag=1`, `?diag=0`, and
+`?nowrap&diag=1`, plus a regression check that `n` still nudges. `node --check` passes on the
+extracted script.
+
+### Result: works on Chromium
+
+| Item | Value |
+| --- | --- |
+| Browser | Chromium 157.0.8103.78, Flathub flatpak `org.chromium.Chromium`, branch `stable`, system install |
+| Not | the Fedora `chromium` RPM, which is not installed (`rpm -q chromium` is empty) |
+| URL | `http://127.0.0.1:8000/` |
+| Module tag | `[md31827a8]`, matching `sha256sum pkg/dynatrol_clientim_lib_bg.wasm` |
+| Outcome | Renders correctly. Fullscreen enter/exit, `Toggle Blinking`, and door indicators all behave as on native. |
+
+Evidence, in `docs-evidence/`:
+
+| File | Shows |
+| --- | --- |
+| `chromium-x86_64-wasm-working-2026-12-15.png` | First success capture, telemetry overlay visible |
+| `chromium-x86_64-wasm-diags-on-2026-12-15.png` | `?diag=1`, overlay shown after interaction |
+| `chromium-x86_64-wasm-diags-off-2026-12-15.png` | Same URL, overlay hidden by pressing `d` |
+
+### The sizing invariant holds on Chromium
+
+`SIZING-AND-HITTESTING-SAM.md` §(a) requires the backing buffer to equal the rendered CSS box
+times the device pixel ratio. The Chromium telemetry satisfies it exactly in both layout modes:
+
+| Mode | box (CSS px) | dpr | expected `box x dpr` | actual buffer | `box/buf` | `1/dpr` |
+| --- | --- | --- | --- | --- | --- | --- |
+| `fit=contain` | 1756x988 | 1.09375 | 1921x1081 | 1921x1081 | 0.914, 0.914 | 0.9143 |
+| `fit=fill` | 1757x837 | 1.09375 | 1922x915 | 1922x915 | 0.914, 0.915 | 0.9143 |
+
+One fullscreen row reads `buf=1921x1046` against `box=1756x988`, which does not match. That row is
+mid-transition: 1046 corresponds to the taller pre-fullscreen box, and the following
+`fullscreenchange+600` row settles to the correct 1921x1081. It is a snapshot taken during the
+resize, not a violation.
+
+### Reading the telemetry correctly
+
+The overlay exposes two unrelated frame counters, and confusing them produces false conclusions:
+
+- `PULSE raf=` is the **page's own** free-running `requestAnimationFrame` loop
+  (`index.html`, `let frames = 0`). It only proves the browser compositor is alive. It says
+  nothing about Slint.
+- `raf=req/fired/cancel/pend` is a **wrapper around `requestAnimationFrame`** and therefore counts
+  what **Slint/winit** requests. This is the measure of the app.
+- `draws=` counts `drawArrays`/`drawElements` calls on the captured GL context, so it measures
+  geometry actually submitted.
+
+**A frozen `draws=` is not by itself evidence of a stall.** An idle scene legitimately stops
+requesting frames, and the last two polls of the first Chromium capture show exactly that: `draws`
+flat at 72798 while the page counter climbs 2494 to 2614. The discriminator is the request ratio:
+
+| Capture | `req/fired` | Interpretation |
+| --- | --- | --- |
+| Chromium | 1397/1391, later 535/532 | Slint drove real frames, then went idle cleanly |
+| Firefox (see below) | 2/1 | Slint requested two frames for the whole session |
+
+While active, Chromium submits a constant ~50 draw calls per fired frame (3250 draws over 65
+frames), which is the whole scene repainting each frame.
+
+### Firefox: not confirmed either way
+
+An earlier capture (`firefox-x86_64-wasm-unconfirmed-2026-12-15.png`) showed `draws=50` frozen
+across three polls with `req/fired` at 2/1, and a buffer that contradicts the invariant: `box =
+1472x705` at `dpr=2.4` should give a 3533x1692 buffer, but the buffer read 1920x920.
+
+That capture is **not** treated as proof of a Firefox defect here, for two reasons:
+
+1. Two of the three frozen polls fall inside a `hidden=true` window (t37.03 to t42.25). Background
+   tabs throttle `requestAnimationFrame` to roughly zero, so a frozen `draws=` there is expected.
+   The only post-restore poll is 0.8s after the tab came back, too early to distinguish a stall
+   from a catch-up.
+2. The reported geometry is internally inconsistent: `inner=1472x705` at `dpr=2.4` implies a
+   physical window of 3533x1692, but the screenshot is only 1920x918. The `dpr=2.4` reading and
+   the `inner` size cannot both be right, so the derived `box/buf` mismatch may be an artefact of
+   the capture rather than of the app.
+
+The file is renamed `...unconfirmed...` rather than `...stalled...` to reflect that. If Firefox
+support matters, re-test with the tab focused and a `?diag=1` overlay sampled well after any
+visibility change.

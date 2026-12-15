@@ -78,6 +78,11 @@
       overflow: hidden;
       font-size: 10px;
     }
+
+    /* The overlay is off by default; `d` or ?diag=1 brings it back. */
+    #dbg.off {
+      display: none;
+    }
   </style>
 </head>
 
@@ -105,6 +110,17 @@
       const geoLines = [];  // geometry snapshots, deduped
       const fsGeo = [];     // geometry snapshots taken inside fullscreen, never evicted
       const stamp = () => (performance.now() / 1000).toFixed(2);
+
+      // Diagnostics are hidden by default now that the wasm build is confirmed working on a
+      // Blink browser. Collection keeps running while hidden, so pressing `d` mid-session
+      // restores the recent history instead of an empty panel. `?diag=1` starts it visible.
+      let diagOn = /[?&]diag(=1)?($|&)/.test(window.location.search);
+      function setDiag(on) {
+        diagOn = on;
+        dbg.classList.toggle('off', !on);
+        if (on) paint();
+      }
+      setDiag(diagOn);
 
       // Identity of the module this page is talking to, in two parts.
       //
@@ -222,6 +238,7 @@
         }
       }
       function paint() {
+        if (!diagOn) return;
         const fs = !!document.fullscreenElement;
         dbg.textContent = [
           fs ? '*** IN FULLSCREEN ***' : 'normal view',
@@ -304,6 +321,11 @@
       // poll could cause the symptom it is meant to measure.
       let nudged = false;
       window.addEventListener('keydown', (e) => {
+        if (e.key === 'd' || e.key === 'D') {
+          setDiag(!diagOn);
+          ev('DIAG ' + (diagOn ? 'shown' : 'hidden'), !!document.fullscreenElement);
+          return;
+        }
         if (e.key === 'p' || e.key === 'P') {
           ev('SAMPLE ' + pix(), !!document.fullscreenElement);
           return;
